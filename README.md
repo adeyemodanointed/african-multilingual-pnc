@@ -97,6 +97,47 @@ python scripts\audit_token_lengths.py `
 
 A larger, provenance-tracked corpus of 11.8 million rows is available locally for the next experiment. The frozen-evaluation expansion workflow will add more high-confidence training data while preserving the current development and test sets. See [RUN_NEW_DATA_EXPANSION.md](RUN_NEW_DATA_EXPANSION.md).
 
+## Evaluating checkpoints
+
+Evaluation is split into two steps so the same scorer can be used for any
+system run on the frozen test set (this model, other published models, or
+streaming-ASR simulations).
+
+```powershell
+# 1. Word-level predictions for a saved checkpoint
+python scripts\predict_checkpoint.py `
+  --checkpoint outputs\<run>\best.pt `
+  --data-dir data\processed\supervised_africa_pnc_canonical_v1 `
+  --split test `
+  --output outputs\<run>\predictions_test.jsonl
+
+# 2. Score one or more prediction files; the first is the reference
+python scripts\score_predictions.py `
+  --predictions outputs\small\predictions_test.jsonl outputs\base\predictions_test.jsonl `
+  --names small base `
+  --output-dir reports\small_vs_base `
+  --check-metrics outputs\small\metrics.json outputs\base\metrics.json
+```
+
+The report gives:
+
+- **Major punctuation**: macro-F1 over comma, period and question mark, read
+  directly from the 7-label predictions. This is the main punctuation score.
+- **All six marks**: the training metric (`macro_f1_non_o`), kept for
+  continuity.
+- **4-label (mapped)**: exclamation and semicolon counted as period, colon as
+  comma, in both gold and prediction, the setup used in most punctuation
+  papers. Reported as macro-F1 and micro-F1.
+- Casing F1, share of records fully correct, per-language and per-source
+  results.
+- 95% bootstrap intervals over test records, and a paired bootstrap for each
+  system against the first.
+
+`--check-metrics` confirms that the scorer reproduces the scores saved in each
+run's `metrics.json`. The Colab workflow for training AfroXLMR-base and
+evaluating it against the small model is in
+`notebooks/run_base_and_evaluate.ipynb`.
+
 ## Auditing punctuation coverage and ASR chunk boundaries
 
 Before adding new training data or claiming streaming-ASR behaviour, audit the labels already available in the frozen corpus:
