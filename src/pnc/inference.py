@@ -75,3 +75,68 @@ def restore_text(text: str, tokenizer, model, config: dict, device: torch.device
         "case_labels": casing,
         "restored_text": render_text(words, punctuation, casing),
     }
+
+
+def predict_word_labels(words: list[str], tokenizer, model, config: dict, device: torch.device, batch_size: int = 16):
+    """Predict punctuation and case labels for any number of lower-cased words.
+
+    Long input is split into token-aware chunks of at most ``max_length`` tokens at
+    word boundaries, exactly as in training and evaluation, so pasted transcripts of
+    any length can be restored.
+    """
+    from pnc.training import chunk_record_to_token_limit
+
+    placeholder = {
+        "id": "input",
+        "language": "unknown",
+        "words": words,
+        "input_words": words,
+        "punctuation_labels": ["O"] * len(words),
+        "case_labels": ["LOWER"] * len(words),
+    }
+    chunks = list(chunk_record_to_token_limit(placeholder, tokenizer, config["max_length"]))
+    punct_labels = config["punctuation_labels"]
+    case_labels = config["case_labels"]
+    punctuation: list[str | None] = [None] * len(words)
+    casing: list[str | None] = [None] * len(words)
+    with torch.no_grad():
+        for start in range(0, len(chunks), batch_size):
+            batch = chunks[start : start + batch_size]
+            encoded = tokenizer(
+                [chunk["input_words"] for chunk in batch],
+                is_split_into_words=True,
+                truncation=False,
+                padding=True,
+                return_tensors="pt",
+            )
+            inputs = {key: value.to(device) for key, value in encoded.items()}
+            punctuation_logits, case_logits = model(**inputs)
+            punctuation_ids = punctuation_logits.argmax(-1).cpu().tolist()
+            case_ids = case_logits.argmax(-1).cpu().tolist()
+            for batch_index, chunk in enumerate(batch):
+                offset = int(str(chunk["id"]).rsplit(":", 1)[1])
+                previous = None
+                for token_index, word_id in enumerate(encoded.word_ids(batch_index=batch_index)):
+                    if word_id is None or word_id == previous:
+                        previous = word_id
+                        continue
+                    punctuation[offset + word_id] = punct_labels[punctuation_ids[batch_index][token_index]]
+                    casing[offset + word_id] = case_labels[case_ids[batch_index][token_index]]
+                    previous = word_id
+    if any(label is None for label in punctuation):
+        raise RuntimeError("Token-to-word alignment failed.")
+    return punctuation, casing
+
+
+def restore_long_text(text: str, tokenizer, model, config: dict, device: torch.device) -> dict[str, object]:
+    """Restore punctuation and casing for input of any length."""
+    words = input_words(text)
+    if not words:
+        raise ValueError("Enter at least one word.")
+    punctuation, casing = predict_word_labels(words, tokenizer, model, config, device)
+    return {
+        "input_words": words,
+        "punctuation_labels": punctuation,
+        "case_labels": casing,
+        "restored_text": render_text(words, punctuation, casing),
+    }

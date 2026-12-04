@@ -12,6 +12,11 @@ Reads one or more prediction files written by ``scripts/predict_checkpoint.py``
                exclamation and semicolon count as PERIOD, colon counts as
                COMMA, in both gold and prediction. Reported as macro-F1 over
                COMMA/PERIOD/QUESTION and as micro-F1 over all marks.
+* ``comma_period`` - macro-F1 over comma and period only. Per language and
+               per source, the "major" score falls back to this when a group
+               has fewer than ``--min-question-support`` question marks
+               (default 30), because one or two question marks would otherwise
+               swing the average (Kinyarwanda has a single test question mark).
 * ``case``   - LOWER / TITLE / UPPER F1 and their macro-F1.
 * ``exact``  - share of records whose punctuation and case are entirely right.
 
@@ -44,10 +49,11 @@ MAP4 = {"O": "O", "COMMA": "COMMA", "PERIOD": "PERIOD", "QUESTION": "QUESTION",
         "EXCLAMATION": "PERIOD", "SEMICOLON": "PERIOD", "COLON": "COMMA"}
 PUNCT4 = ["O", "COMMA", "PERIOD", "QUESTION"]
 CORE3 = ["COMMA", "PERIOD", "QUESTION"]
+MIN_QUESTION_SUPPORT = 30
 
 # Metrics that get bootstrap intervals and paired comparisons.
 KEY_METRICS = [
-    "core3_macro_f1", "comma_f1", "period_f1", "question_f1",
+    "core3_macro_f1", "comma_period_macro_f1", "comma_f1", "period_f1", "question_f1",
     "all7_macro_f1_non_o", "mapped4_macro_f1", "mapped4_micro_f1",
     "case_macro_f1", "exact_match",
 ]
@@ -120,6 +126,7 @@ def metrics_from_sums(p7, p4, case, exact_sum, n_records):
     micro4, _ = f1_parts(tp4, fp4, fn4)
     out = {
         "core3_macro_f1": macro(f7, s7, core),
+        "comma_period_macro_f1": macro(f7, s7, core[:2]),
         "comma_f1": f7[..., PUNCT.index("COMMA")],
         "period_f1": f7[..., PUNCT.index("PERIOD")],
         "question_f1": f7[..., PUNCT.index("QUESTION")],
@@ -231,6 +238,8 @@ def score(systems: dict[str, SystemCounts], iterations: int, seed: int) -> dict:
                 "records": point["records"],
                 "words": point["words"],
                 "core3_macro_f1": point["core3_macro_f1"],
+                "comma_period_macro_f1": point["comma_period_macro_f1"],
+                "question_support": point["all7_per_class"]["QUESTION"]["support"],
                 "comma_f1": point["comma_f1"],
                 "period_f1": point["period_f1"],
                 "case_macro_f1": point["case_macro_f1"],
@@ -258,14 +267,21 @@ def fmt(value: float, ci: list[float] | None = None) -> str:
     return f"{value:.3f}" if ci is None else f"{value:.3f} [{ci[0]:.3f}, {ci[1]:.3f}]"
 
 
+def major_key(question_support: int, threshold: int) -> str:
+    """Use comma/period/question when there are enough question marks, otherwise comma/period."""
+    return "core3_macro_f1" if question_support >= threshold else "comma_period_macro_f1"
+
+
 def markdown(report: dict) -> str:
     names = report["systems"]
+    threshold = report.get("min_question_support", MIN_QUESTION_SUPPORT)
     lines = [f"# PnC evaluation report", "",
              f"Systems: {', '.join(names)}. 95% intervals from {report['bootstrap_iterations']} bootstrap resamples "
              f"of test records (seed {report['seed']}).", ""]
     overall = report["groups"]["overall"]
     labels = {
         "core3_macro_f1": "Major punctuation (comma/period/question) macro-F1",
+        "comma_period_macro_f1": "Comma/period macro-F1",
         "comma_f1": "Comma F1", "period_f1": "Period F1", "question_f1": "Question F1",
         "all7_macro_f1_non_o": "All six marks macro-F1 (training metric)",
         "mapped4_macro_f1": "4-label (mapped) macro-F1", "mapped4_micro_f1": "4-label (mapped) micro-F1",
@@ -295,32 +311,38 @@ def markdown(report: dict) -> str:
             lines.append("")
 
     lines += ["## By language", "",
-              "Rare marks are not reported per language: several languages have fewer than 20 test examples of them.", ""]
-    per_language_keys = ["core3_macro_f1", "comma_f1", "period_f1", "case_macro_f1"]
-    header = "| Language | Records | " + " | ".join(f"{n}: {k.replace('_f1', '').replace('_', ' ')}" for n in names for k in per_language_keys) + " |"
-    lines += [header, "|---|---:|" + "---:|" * (len(names) * len(per_language_keys))]
-    notes = []
+              f"Major = comma/period/question macro-F1, or comma/period macro-F1 (marked *) when a language has "
+              f"fewer than {threshold} test question marks. Rare marks are not reported per language.", ""]
+    per_language_keys = ["major", "comma_f1", "period_f1", "case_macro_f1"]
+    short = {"major": "major", "comma_f1": "comma", "period_f1": "period", "case_macro_f1": "case"}
+    header = "| Language | Records | Questions | " + " | ".join(f"{n}: {short[k]}" for n in names for k in per_language_keys) + " |"
+    lines += [header, "|---|---:|---:|" + "---:|" * (len(names) * len(per_language_keys))]
     for group, values in report["groups"].items():
         if not group.startswith("language:"):
             continue
         language = group.split(":", 1)[1]
-        cells = [fmt(values["systems"][n][k], values["systems"][n]["ci95"][k]) for n in names for k in per_language_keys]
-        lines.append(f"| {language} | {values['systems'][names[0]]['records']:,} | " + " | ".join(cells) + " |")
         question_support = values["systems"][names[0]]["all7_per_class"]["QUESTION"]["support"]
-        if question_support < 30:
-            notes.append(f"- {language}: only {question_support} test question mark(s), so its major-punctuation "
-                         "score and interval mostly reflect comma and period. Compare comma and period instead.")
-    if notes:
-        lines += [""] + notes
+        chosen = major_key(question_support, threshold)
+        marker = "" if chosen == "core3_macro_f1" else "*"
+        cells = []
+        for n in names:
+            for k in per_language_keys:
+                key = chosen if k == "major" else k
+                cell = fmt(values["systems"][n][key], values["systems"][n]["ci95"][key])
+                cells.append(cell + (marker if k == "major" else ""))
+        lines.append(f"| {language} | {values['systems'][names[0]]['records']:,} | {question_support} | " + " | ".join(cells) + " |")
 
     lines += ["", "## By source dataset (point estimates)", "",
               "| Source | Language | Records | Words | " + " | ".join(f"{n}: major / comma / period / case" for n in names) + " |",
               "|---|---|---:|---:|" + "---|" * len(names)]
     for source, values in sorted(report["by_source"].items(), key=lambda item: (next(iter(item[1].values()))["language"], item[0])):
         first = values[names[0]]
-        cells = [f"{values[n]['core3_macro_f1']:.3f} / {values[n]['comma_f1']:.3f} / {values[n]['period_f1']:.3f} / {values[n]['case_macro_f1']:.3f}" for n in names]
+        chosen = major_key(first["question_support"], threshold)
+        marker = "" if chosen == "core3_macro_f1" else "*"
+        cells = [f"{values[n][chosen]:.3f}{marker} / {values[n]['comma_f1']:.3f} / {values[n]['period_f1']:.3f} / {values[n]['case_macro_f1']:.3f}" for n in names]
         lines.append(f"| {source} | {first['language']} | {first['records']:,} | {first['words']:,} | " + " | ".join(cells) + " |")
-    lines += ["", "Sources with few records give unstable scores; read them as indications only.", ""]
+    lines += ["", f"Values marked * are comma/period macro-F1 (fewer than {threshold} question marks in that source). "
+              "Sources with few records give unstable scores; read them as indications only.", ""]
     return "\n".join(lines)
 
 
@@ -331,6 +353,8 @@ def main() -> None:
     parser.add_argument("--output-dir", type=Path, required=True)
     parser.add_argument("--bootstrap", type=int, default=1000)
     parser.add_argument("--seed", type=int, default=42)
+    parser.add_argument("--min-question-support", type=int, default=MIN_QUESTION_SUPPORT,
+                        help="Below this many gold question marks, per-language/per-source 'major' uses comma/period only.")
     parser.add_argument("--check-metrics", type=Path, nargs="*", default=None,
                         help="metrics.json files (same order as --predictions) to confirm the scores reproduce training.")
     args = parser.parse_args()
@@ -348,6 +372,7 @@ def main() -> None:
 
     report = score(systems, args.bootstrap, args.seed)
     report["reproduction_checks"] = checks
+    report["min_question_support"] = args.min_question_support
     args.output_dir.mkdir(parents=True, exist_ok=True)
     (args.output_dir / "report.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
     text = markdown(report)

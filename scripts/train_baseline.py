@@ -152,12 +152,38 @@ def main() -> None:
         help="Stop after this many consecutive epochs without a dev-set improvement. Disabled by default.",
     )
     parser.add_argument(
+        "--punctuation-loss-weight",
+        type=float,
+        default=1.0,
+        help="Weight of the punctuation loss. 0 trains casing only (single-task ablation).",
+    )
+    parser.add_argument(
+        "--case-loss-weight",
+        type=float,
+        default=1.0,
+        help="Weight of the casing loss. 0 trains punctuation only (single-task ablation).",
+    )
+    parser.add_argument(
+        "--selection-metric",
+        choices=("punctuation", "case"),
+        default="punctuation",
+        help="Dev metric for checkpoint selection and early stopping: punctuation macro-F1 excluding O, or case macro-F1.",
+    )
+    parser.add_argument(
         "--early-stopping-min-delta",
         type=float,
         default=0.0,
         help="Minimum dev-score increase required to reset early stopping.",
     )
     args = parser.parse_args()
+    if args.punctuation_loss_weight < 0 or args.case_loss_weight < 0:
+        parser.error("Loss weights must be non-negative.")
+    if args.punctuation_loss_weight == 0 and args.case_loss_weight == 0:
+        parser.error("At least one loss weight must be positive.")
+    if args.punctuation_loss_weight == 0 and args.selection_metric == "punctuation":
+        parser.error("Casing-only training must use --selection-metric case.")
+    if args.case_loss_weight == 0 and args.selection_metric == "case":
+        parser.error("Punctuation-only training must use --selection-metric punctuation.")
     config = json.loads(args.config.read_text(encoding="utf-8"))
     training = config["training"]
     seed = config["seed"]
@@ -220,8 +246,15 @@ def main() -> None:
             punctuation, casing = punctuation.to(device), casing.to(device)
             with torch.autocast(device_type=device.type, enabled=scaler.is_enabled()):
                 punctuation_logits, case_logits = model(**inputs)
-                loss = focal_cross_entropy(punctuation_logits, punctuation, punct_weights, training["focal_gamma"])
-                loss += functional.cross_entropy(case_logits.reshape(-1, len(case_labels)), casing.reshape(-1), weight=case_weights, ignore_index=-100)
+                loss = 0.0
+                if args.punctuation_loss_weight > 0:
+                    loss = loss + args.punctuation_loss_weight * focal_cross_entropy(
+                        punctuation_logits, punctuation, punct_weights, training["focal_gamma"]
+                    )
+                if args.case_loss_weight > 0:
+                    loss = loss + args.case_loss_weight * functional.cross_entropy(
+                        case_logits.reshape(-1, len(case_labels)), casing.reshape(-1), weight=case_weights, ignore_index=-100
+                    )
                 loss = loss / accumulation
             scaler.scale(loss).backward()
             if step % accumulation == 0 or step == len(loaders["train"]):
@@ -244,7 +277,11 @@ def main() -> None:
         )
         result = {"epoch": epoch, "train_loss": running_loss / len(loaders["train"]), "dev": dev}
         history.append(result)
-        score = dev["punctuation"]["macro_f1_non_o"]
+        score = (
+            dev["case"]["macro_f1_present"]
+            if args.selection_metric == "case"
+            else dev["punctuation"]["macro_f1_non_o"]
+        )
         print(json.dumps(result))
         if score > best_score + args.early_stopping_min_delta:
             best_score = score
@@ -258,7 +295,7 @@ def main() -> None:
             ):
                 print(
                     "Early stopping after "
-                    f"{epochs_without_improvement} epoch(s) without dev punctuation improvement.",
+                    f"{epochs_without_improvement} epoch(s) without dev {args.selection_metric} improvement.",
                     flush=True,
                 )
                 break
@@ -272,7 +309,11 @@ def main() -> None:
             "epochs_override": args.epochs,
             "early_stopping_patience": args.early_stopping_patience,
             "early_stopping_min_delta": args.early_stopping_min_delta,
-            "checkpoint_selection_metric": "punctuation.macro_f1_non_o",
+            "checkpoint_selection_metric": (
+                "case.macro_f1_present" if args.selection_metric == "case" else "punctuation.macro_f1_non_o"
+            ),
+            "punctuation_loss_weight": args.punctuation_loss_weight,
+            "case_loss_weight": args.case_loss_weight,
         },
         "device": str(device),
         "train_records": len(raw_splits["train"]),

@@ -10,38 +10,61 @@ It is one component of an offline spoken information pipeline:
 
 ## Current result
 
-The completed baseline fine-tunes `Davlan/afro-xlmr-small` on a held-out clean-text restoration task. One shared model learns punctuation and capitalization jointly across all five languages.
+One shared model restores punctuation and casing for all five languages. The final model fine-tunes `Davlan/afro-xlmr-small` on 323,534 quality-filtered training records and is selected by early stopping on the development set (best at epoch 6 of 9). All results are on the same frozen held-out test set (6,051 records, 158,165 words). Intervals are 95% bootstrap intervals over test records.
 
-| Held-out test metric | Score |
-|---|---:|
-| **Punctuation macro-F1, excluding `O`** | **0.4910** |
-| Punctuation macro-F1, including `O` | 0.5583 |
-| **Capitalization macro-F1** | **0.8741** |
-| Period F1 | 0.8444 |
-| Colon F1 | 0.7202 |
-| Comma F1 | 0.5446 |
-| Question F1 | 0.5259 |
+| Model | Training records | Major punctuation (comma/period/question) | Comma | Period | Question | Casing |
+|---|---:|---:|---:|---:|---:|---:|
+| AfroXLMR-small, 8 epochs | 48,055 | 0.638 | 0.545 | 0.844 | 0.526 | 0.874 |
+| **AfroXLMR-small, early stopping (final)** | 323,534 | **0.673** [0.654, 0.692] | 0.570 | 0.860 | 0.588 | **0.884** [0.870, 0.897] |
+| AfroXLMR-base, early stopping | 323,534 | 0.677 [0.660, 0.695] | 0.579 | 0.863 | 0.588 | 0.874 [0.859, 0.889] |
 
-`O` means *no punctuation after a word*. It is excluded from the primary punctuation score because it is the most common label; otherwise a model predicting no punctuation everywhere would appear artificially strong.
+*Major punctuation* is the macro-F1 over comma, period and question mark, read from the model's 7-label predictions. Earlier versions of this README reported macro-F1 over all six marks (`macro_f1_non_o`, the checkpoint-selection metric); for the final model that score is 0.509 [0.490, 0.528] (8-epoch run: 0.491). It is no longer the headline because colon, exclamation and semicolon have few test examples and the colon count is dominated by a single Yoruba source. In the 4-label setup used in most punctuation papers (exclamation and semicolon counted as period, colon as comma) the final model scores 0.677 macro-F1 and 0.695 micro-F1. About 29% of test records are restored entirely correctly.
 
-The eight-epoch run selected the best development checkpoint at **epoch 7**. On the same held-out split, it improved the earlier five-epoch result from **0.4768** to **0.4910** punctuation macro-F1 excluding `O`.
+### What the comparisons show
 
-> These are clean-text restoration results. Input text is deterministically lower-cased and stripped of punctuation. The project does not yet claim performance on noisy ASR transcripts or a downstream domain-classification improvement.
+- **More data plus enough training helped.** Moving from 48,055 to 323,534 training records and training until the development score stopped improving raised major-punctuation F1 from 0.638 to 0.673, with gains on every language's commas.
+- **A larger encoder did not.** AfroXLMR-base, trained with the same data and settings, is statistically level with small on major punctuation (difference +0.004 [-0.012, +0.018]). It is slightly better on commas (+0.008 [+0.002, +0.015]) and slightly worse on casing (-0.009 [-0.021, +0.002]). Small is kept as the final model: the same quality at roughly half the size and twice the speed. Base peaked at epoch 3, which suggests the shared learning rate (3e-5, no warm-up) is too high for it; tuning it is left for future work.
 
-## Data used in the evaluated baseline
+### Results by language (final model)
 
-Raw corpora, model checkpoints, and generated predictions are kept local and excluded from version control. The following is the exact data version used for the reported result.
+| Language | Test records | Comma F1 | Period F1 | Casing macro-F1 |
+|---|---:|---:|---:|---:|
+| Igbo | 1,400 | 0.586 | 0.921 | 0.903 |
+| Kinyarwanda | 1,891 | 0.585 | 0.863 | 0.893 |
+| Nigerian Pidgin | 511 | 0.564 | 0.791 | 0.923 |
+| Swahili | 1,477 | 0.555 | 0.920 | 0.836 |
+| Yoruba | 772 | 0.520 | 0.790 | 0.881 |
+
+Question marks are not compared per language: the test set has 1 in Kinyarwanda and 11 in Yoruba.
+
+### Results by source
+
+Scores vary as much between sources as between languages:
+
+- **Transcribed speech is hardest.** The Naija Spoken Corpus (`ud_naija_nsc`, Pidgin transcripts) has the lowest period F1 of any source: 0.611 (base: 0.655), against 0.79 to 0.96 for written sources. It is only 46 records, but it supports treating the clean-text scores as optimistic for ASR output.
+- **Yoruba results describe one source.** All Yoruba test data comes from ACFLP (comma 0.520, period 0.790), so Yoruba scores cannot yet be separated from that source's conventions. ACFLP also accounts for most test colons.
+- **Web sources differ.** Igbo and Swahili periods reach about 0.95 on FineWeb-2 and HPLT but about 0.83 to 0.85 on MADLAD-400. Long Pidgin news articles (`masakhanews_pcm`, period 0.785) are harder than short Pidgin sentences (`mafand_en_pcm`, 0.956).
+
+> These are clean-text restoration results: input text is deterministically lower-cased and stripped of punctuation. The project does not claim performance on real ASR output or a downstream domain-classification improvement.
+
+## Data
+
+The final model uses the frozen development and test sets of `supervised_expanded_v1` and an enlarged training set built from it (`supervised_africa_pnc_canonical_v1`).
+
+### Initial supervised set (`supervised_expanded_v1`)
+
+Raw corpora, model checkpoints, and generated predictions are kept local and excluded from version control. This set supplied the frozen development and test data for every reported result, and the training data for the 8-epoch run.
 
 | Stage | Records | What happened |
 |---|---:|---|
 | Raw source records screened | 9,122,890 | Five language-specific corpora were checked for length, casing, terminal punctuation, and control characters. |
 | Strict candidates selected | 87,330 | Deterministic, language-balanced selection; source caps made the first experiment manageable. |
 | Losslessly reconstructible records | 60,085 | Retained only when word, punctuation, and case labels recreated the reference text exactly. |
-| Training records | **48,055** | Used to fine-tune the shared model. |
+| Training records | **48,055** | Training data for the 8-epoch run; extended below for the final model. |
 | Development records | 5,979 | Used to select the best checkpoint. |
 | Held-out test records | 6,051 | Used for the reported score. |
 
-The test partition produced 6,621 token-aware chunks. The length audit found **zero over-budget chunks**, so labels were not silently dropped through truncation.
+With the AfroXLMR-small tokenizer, the test partition produced 6,621 token-aware chunks. The length audit found **zero over-budget chunks**, so labels were not silently dropped through truncation.
 
 ### Records by language
 
@@ -60,6 +83,23 @@ Raw text is never overwritten. The pipeline normalizes Unicode and whitespace wh
 
 This excludes malformed rows such as unsupported mixed casing, punctuation-only tokens, embedded punctuation that the current label scheme cannot represent safely, and unresolved reconstruction mismatches. The result is a smaller but reproducible quality-controlled training set.
 
+### Expansion to the final training set
+
+The final model keeps the development and test files above byte-for-byte and enlarges only the training split. Candidates come from the five canonical all-domain web exports of the shared African PnC corpus (general, agriculture, finance, law, health and telecommunications) and the Bible exports for Igbo, Pidgin, Swahili and Yoruba. Each was filtered with the same lossless-label rules, and any text overlapping the frozen development or test sets was excluded. See [RUN_AFRICA_PNC_CANONICAL_EXPANSION.md](RUN_AFRICA_PNC_CANONICAL_EXPANSION.md).
+
+| Language | Original train | Added | Final train |
+|---|---:|---:|---:|
+| Igbo | 11,460 | 69,456 | 80,916 |
+| Kinyarwanda | 15,037 | 50,000 | 65,037 |
+| Nigerian Pidgin | 4,094 | 20,380 | 24,474 |
+| Swahili | 11,628 | 67,941 | 79,569 |
+| Yoruba | 5,836 | 67,702 | 73,538 |
+| **Total** | **48,055** | **275,479** | **323,534** |
+
+### How the splits were made
+
+Records were assigned to train, development and test by a seeded hash of their record ID, because the sources provide no document IDs. The split is therefore by record rather than by document. Exact-text overlap between the added training data and the frozen evaluation sets was removed, but near-duplicate text from overlapping web crawls (for example FineWeb-2, HPLT and MADLAD-400) may still appear on both sides, which could make the test scores slightly optimistic.
+
 ## Implementation
 
 - **Encoder:** `Davlan/afro-xlmr-small`, fine-tuned as one shared multilingual encoder.
@@ -70,8 +110,9 @@ This excludes malformed rows such as unsupported mixed casing, punctuation-only 
 - **Language balance:** language-balanced sampling.
 - **Length handling:** token-aware chunks bounded to 128 tokens at word boundaries.
 - **Checkpoint selection:** development punctuation macro-F1 excluding `O`.
+- **Final training settings:** batch 16 with 2 accumulation steps (32 effective), learning rate 3e-5 with linear decay, up to 15 epochs with early stopping (patience 3, minimum improvement 0.001), seed 42, on an A100.
 
-## Reproducing the baseline
+## Reproducing the final model
 
 ```powershell
 conda activate idlf26
@@ -79,23 +120,17 @@ python -m pip install -r requirements-train.txt
 $env:PYTHONPATH = "src"
 
 python scripts\train_baseline.py `
-  --config configs\afroxlmr_small_expanded_v1_8epoch.json `
-  --data-dir data\processed\supervised_expanded_v1 `
-  --output-dir outputs\afroxlmr_small_expanded_v1_8epoch
+  --config configs\afroxlmr_small_africa_pnc_a100.json `
+  --epochs 15 `
+  --early-stopping-patience 3 `
+  --early-stopping-min-delta 0.001 `
+  --data-dir data\processed\supervised_africa_pnc_canonical_v1 `
+  --output-dir outputs\afroxlmr_small_africa_pnc_a100_15epoch_earlystop
 ```
 
-Audit token-aware segmentation first:
+The AfroXLMR-base comparison uses `configs\afroxlmr_base_africa_pnc_a100.json` with the same arguments. Both were trained on Colab from a clone of this repository, with the data unzipped into `data/processed/`.
 
-```powershell
-python scripts\audit_token_lengths.py `
-  --config configs\afroxlmr_small_expanded_v1_8epoch.json `
-  --data-dir data\processed\supervised_expanded_v1 `
-  --output data\interim\token_length_audit_expanded_v1.json
-```
-
-## Next data version
-
-A larger, provenance-tracked corpus of 11.8 million rows is available locally for the next experiment. The frozen-evaluation expansion workflow will add more high-confidence training data while preserving the current development and test sets. See [RUN_NEW_DATA_EXPANSION.md](RUN_NEW_DATA_EXPANSION.md).
+The demo (`demo/app.py`) still loads the 8-epoch checkpoint. To use the final model, place its `best.pt` locally and update `CHECKPOINT` in the app.
 
 ## Evaluating checkpoints
 
@@ -159,10 +194,23 @@ The current demo restores one input of up to 96 words and does not yet preserve 
 
 ## Limitations
 
-- This result demonstrates multilingual **text restoration**, not real-ASR robustness.
-- Rare labels remain difficult: exclamation F1 is 0.2447 and semicolon F1 is 0.0664.
-- A direct comparison of raw ASR text versus PnC-restored text is needed before claiming a benefit to domain classification or spoken QA.
-- Raw data, model weights, outputs, and external credentials are intentionally not committed.
+- **Clean text, not speech.** Inputs are written text with punctuation and casing removed. The only transcribed speech in the test set (46 Pidgin records) scores markedly lower, so real ASR output should be expected to be harder.
+- **Record-level split.** Train and test come from the same sources and were split by record, not by document. A test set from sources never seen in training is needed to measure generalization.
+- **Single Yoruba source.** All Yoruba evaluation data comes from ACFLP, so Yoruba results may reflect that source's conventions, including its unusually frequent colons.
+- **Rare marks.** The test set has 204 question marks, 135 exclamation marks and 92 semicolons in total (1 question mark in Kinyarwanda). Exclamation (F1 0.282) and semicolon (0.072) remain weak, and per-language scores for rare marks are not reliable.
+- **Excluded text.** Records with mixed-case words (for example "iPhone") or punctuation the label scheme cannot represent were excluded, so the model has not learned to handle them.
+- **One seed.** Each configuration was trained once (seed 42). Bootstrap intervals cover test-set sampling, not training variability.
+- **Bible text in training.** The expansion includes Bible verses for four languages. Their effect has not been isolated, and the licence of each translation should be checked before any redistribution of the data.
+- **No downstream evaluation yet.** A comparison of raw versus PnC-restored ASR text in the domain classifier is needed before claiming a benefit to classification or spoken QA.
+- Raw data, model weights, outputs and credentials are intentionally not committed.
+
+## Future work
+
+- Evaluate on held-out sources and on real ASR transcripts for each language.
+- Ablations: training without the Bible text, punctuation-only training, and one shared model against separate per-language models.
+- Tune AfroXLMR-base (lower learning rate with warm-up) and train the final configuration with several seeds.
+- Streaming restoration with rolling context between ASR segments.
+- Yoruba diacritic restoration, language-aware tokenization and code-switching, as planned in `MULTILINGUAL_PNC_EXECUTION_PLAN.md`.
 
 ## References
 
